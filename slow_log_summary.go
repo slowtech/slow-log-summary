@@ -355,7 +355,6 @@ func getSlowLogSummaryByPtQueryDigest(ptQueryDigestCmd []string, slowlogFile str
 	if strings.Contains(string(slowLog), "# No events processed") {
 		log.Println("Warning: No events processed")
 	}
-	lines := strings.Split(slowLog, "\n")
 	ptQueryDigestReportPath := fmt.Sprintf("/tmp/pt-query-digest-report-%s.txt", currentTime.Format("20060102-150405"))
 	// Write slowLog content to the file
 	err = ioutil.WriteFile(ptQueryDigestReportPath, []byte(slowLog), 0644)
@@ -363,6 +362,11 @@ func getSlowLogSummaryByPtQueryDigest(ptQueryDigestCmd []string, slowlogFile str
 		log.Printf("Warning: Failed to write slowLog content to file: %v", err)
 	}
 	fmt.Println(fmt.Sprintf("pt-query-digest report written to file %s", ptQueryDigestReportPath))
+	return parsePtQueryDigestReport(slowLog, slowlogFile, now)
+}
+
+func parsePtQueryDigestReport(slowLog, slowlogFile, now string) map[string]interface{} {
+	lines := strings.Split(slowLog, "\n")
 	linesNums := len(lines)
 	timeRangeFlag := false
 	var timeRangeStart string
@@ -383,7 +387,9 @@ func getSlowLogSummaryByPtQueryDigest(ptQueryDigestCmd []string, slowlogFile str
 			if strings.HasPrefix(line, "# Time range") {
 				re, _ := regexp.Compile(" +")
 				rowToArray := re.Split(line, -1)
-				timeRangeStart, timeRangeEnd = rowToArray[3], rowToArray[5]
+				if len(rowToArray) >= 6 {
+					timeRangeStart, timeRangeEnd = rowToArray[3], rowToArray[5]
+				}
 				timeRangeStart = strings.Replace(timeRangeStart, "T", " ", 1)
 				timeRangeEnd = strings.Replace(timeRangeEnd, "T", " ", 1)
 				timeRangeFlag = false
@@ -402,25 +408,38 @@ func getSlowLogSummaryByPtQueryDigest(ptQueryDigestCmd []string, slowlogFile str
 			}
 			re, _ := regexp.Compile(" +")
 			rowToArray := re.Split(line, 9)
+			if len(rowToArray) < 9 {
+				continue
+			}
 			slowLogProfile = append(slowLogProfile, rowToArray)
 		} else if strings.Contains(line, "concurrency, ID 0x") {
 			re := regexp.MustCompile(`(?U)ID (0x.*) `)
-			queryID = re.FindStringSubmatch(line)[1]
+			matches := re.FindStringSubmatch(line)
+			if len(matches) < 2 {
+				continue
+			}
+			queryID = matches[1]
 			sampleFlag = true
 			sampleSQL = []string{}
 			sampleSQLInfo = make(map[string]string)
 		} else if sampleFlag && (strings.HasPrefix(line, "# Exec time") || strings.HasPrefix(line, "# Lock time")) {
 			re, _ := regexp.Compile(" +")
 			rowToArray := re.Split(line, -1)
-			sampleSQLInfo[rowToArray[1]] = rowToArray[7]
+			if len(rowToArray) >= 8 {
+				sampleSQLInfo[rowToArray[1]] = rowToArray[7]
+			}
 		} else if sampleFlag && (strings.HasPrefix(line, "# Rows sent") || strings.HasPrefix(line, "# Rows examine")) {
 			re, _ := regexp.Compile(" +")
 			rowToArray := re.Split(line, -1)
-			sampleSQLInfo[rowToArray[2]] = rowToArray[7]
+			if len(rowToArray) >= 8 {
+				sampleSQLInfo[rowToArray[2]] = rowToArray[7]
+			}
 		} else if sampleFlag && (strings.HasPrefix(line, "# Databases")) {
 			re, _ := regexp.Compile(" +")
 			rowToArray := re.Split(line, 3)
-			sampleSQLInfo["Databases"] = rowToArray[2]
+			if len(rowToArray) >= 3 {
+				sampleSQLInfo["Databases"] = rowToArray[2]
+			}
 		} else if sampleFlag && (!strings.HasPrefix(line, "#")) && len(line) != 0 {
 			sampleSQL = append(sampleSQL, line)
 		} else if sampleFlag && (len(line) == 0 || k == (linesNums-1)) {
@@ -461,6 +480,9 @@ func getSlowLogSummaryByPtQueryDigest(ptQueryDigestCmd []string, slowlogFile str
 
 	slowlogs := []slowlog{}
 	for _, value := range slowLogProfile {
+		for len(value) < 14 {
+			value = append(value, "")
+		}
 		// 之所以要将字符串分隔为切片，主要是为了模板渲染时生成换行符<br>
 		sampleSQLSplitResult := strings.Split(value[8], "\\G")
 		slowlogrecord := slowlog{value[1], value[3], value[4], value[5], value[9], value[10], value[11], value[12], value[13], value[2], sampleSQLSplitResult}
